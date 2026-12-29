@@ -1,0 +1,16 @@
+{
+  "name": "Фристайл Баттл",
+  "short_name": "Фристайл",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#111111",
+  "theme_color": "#111111",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/727/727245.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
