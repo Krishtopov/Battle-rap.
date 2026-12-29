@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Фристайл Баттл</title>
+  <!-- Подключаем Agora Web SDK -->
+  <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.20.2.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #111; color: #fff; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    .videos { flex: 1; display: flex; flex-direction: column; gap: 4px; padding: 4px; background: #000; }
+    .video-box { flex: 1; background: #222; border-radius: 12px; overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center; }
+    .video-box video { width: 100%; height: 100%; object-fit: cover; }
+    .label { position: absolute; bottom: 8px; left: 8px; background: rgba(0,0,0,0.6); padding: 4px 10px; border-radius: 8px; font-size: 12px; }
+    .controls { background: #1a1a1a; padding: 12px; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid #333; }
+    .row { display: flex; gap: 8px; }
+    input[type="text"] { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #444; background: #222; color: #fff; font-size: 14px; }
+    button { flex: 1; padding: 12px 8px; border-radius: 8px; border: none; font-weight: bold; font-size: 14px; cursor: pointer; color: #fff; }
+    .btn-join { background: #28a745; }
+    .btn-beat { background: #6f42c1; }
+    .btn-rec { background: #dc3545; }
+    .btn-stop { background: #555; }
+    button:disabled { opacity: 0.4; }
+    /* Скрытый холст для склейки видео */
+    #mixCanvas { display: none; }
+    .file-label { flex: 1; background: #333; padding: 10px; border-radius: 8px; text-align: center; font-size: 13px; cursor: pointer; }
+    input[type="file"] { display: none; }
+    #status { font-size: 12px; text-align: center; color: #aaa; }
+  </style>
+</head>
+<body>
+
+  <div class="videos">
+    <div class="video-box" id="local-player">
+      <div class="label">Ты</div>
+    </div>
+    <div class="video-box" id="remote-player">
+      <div class="label">Соперник</div>
+    </div>
+  </div>
+
+  <!-- Скрытый плеер для бита -->
+  <audio id="beatAudio" loop crossOrigin="anonymous"></audio>
+  <!-- Скрытый холст, который будет собирать оба видео в одно вертикальное -->
+  <canvas id="mixCanvas" width="720" height="1280"></canvas>
+
+  <div class="controls">
+    <div id="status">1. Введи название комнаты и нажми «Войти»</div>
+    <div class="row">
+      <input type="text" id="channelName" placeholder="Комната (например: battle1)" value="battle1">
+      <button id="joinBtn" class="btn-join">Войти</button>
+    </div>
+    <div class="row">
+      <label class="file-label">
+        🎵 Выбрать бит (MP3)
+        <input type="file" id="beatFile" accept="audio/*">
+      </label>
+      <button id="playBeatBtn" class="btn-beat" disabled>▶ Бит</button>
+    </div>
+    <div class="row">
+      <button id="recBtn" class="btn-rec" disabled>● Запись видео</button>
+      <button id="stopRecBtn" class="btn-stop" disabled>■ Стоп и скачать</button>
+    </div>
+  </div>
+
+<script>
+  // === ВСТАВЬ СВОЙ APP ID ИЗ AGORA СЮДА ===
+  const APP_ID = "ВСТАВЬ_СЮДА_СВОЙ_APP_ID"; 
+  // ========================================
+
+  const client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });
+  let localTracks = { videoTrack: null, audioTrack: null };
+  let remoteUsers = {};
+  let audioCtx, mixDest, mediaRecorder, recordedChunks = [];
+  let isRecording = false, animationId;
+
+  const statusEl = document.getElementById("status");
+  const beatAudio = document.getElementById("beatAudio");
+  const beatFileInput = document.getElementById("beatFile");
+  const playBeatBtn = document.getElementById("playBeatBtn");
+  const joinBtn = document.getElementById("joinBtn");
+  const recBtn = document.getElementById("recBtn");
+  const stopRecBtn = document.getElementById("stopRecBtn");
+  const canvas = document.getElementById("mixCanvas");
+  const ctx = canvas.getContext("2d");
+
+  // Загрузка MP3 бита с телефона
+  beatFileInput.onchange = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      beatAudio.src = URL.createObjectURL(file);
+      playBeatBtn.disabled = false;
+      statusEl.innerText = "Бит загружен! Жми «Бит» для старта.";
+    }
+  };
+
+  // Вход в комнату Agora
+  joinBtn.onclick = async () => {
+    const channel = document.getElementById("channelName").value.trim();
+    if (!channel) return alert("Введи название комнаты");
+    if (APP_ID === "8a4ab277bb3244339a2d6369b92126a7") return alert("Сначала вставь свой App ID в коде!");
+
+    joinBtn.disabled = true;
+    statusEl.innerText = "Подключение...";
+
+    try {
+      client.on("user-published", async (user, mediaType) => {
+        await client.subscribe(user, mediaType);
+        if (mediaType === "video") {
+          remoteUsers[user.uid] = user;
+          user.videoTrack.play("remote-player");
+        }
+        if (mediaType === "audio") {
+          user.audioTrack.play();
+        }
+      });
+
+      client.on("user-unpublished", (user) => {
+        delete remoteUsers[user.uid];
+      });
+
+      // Подключаемся без токена (в Agora должен быть режим Testing / без сертификата)
+      await client.join(APP_ID, channel, null, null);
+      
+      localTracks.audioTrack = await AgoraRTC.createMicrophoneAudioTrack();
+      localTracks.videoTrack = await AgoraRTC.createCameraVideoTrack({
+        encoderConfig: "480p_1"
+      });
+
+      localTracks.videoTrack.play("local-player");
+      await client.publish([localTracks.audioTrack, localTracks.videoTrack]);
+
+      statusEl.innerText = "В комнате! Зови друга по тому же имени.";
+      recBtn.disabled = false;
+    } catch (err) {
+      console.error(err);
+      statusEl.innerText = "Ошибка: " + err.message;
+      joinBtn.disabled = false;
+    }
+  };
+
+  // Включение/выключение бита + попытка синхронизации
+  playBeatBtn.onclick = () => {
+    if (beatAudio.paused) {
+      beatAudio.play();
+      playBeatBtn.innerText = "⏸ Пауза";
+      statusEl.innerText = "Бит играет! (Наденьте наушники, чтобы не было эха)";
+    } else {
+      beatAudio.pause();
+      playBeatBtn.innerText = "▶ Бит";
+    }
+  };
+
+  // Рисуем оба видео на скрытом холсте (сверху ты, снизу соперник)
+  function drawMixFrame() {
+    if (!isRecording) return;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const localVid = document.querySelector("#local-player video");
+    const remoteVid = document.querySelector("#remote-player video");
+
+    // Верхняя половина: Ты (720x640)
+    if (localVid && localVid.readyState >= 2) {
+      ctx.drawImage(localVid, 0, 0, 720, 640);
+    }
+    // Нижняя половина: Соперник (720x640)
+    if (remoteVid && remoteVid.readyState >= 2) {
+      ctx.drawImage(remoteVid, 0, 640, 720, 640);
+    }
+
+    animationId = requestAnimationFrame(drawMixFrame);
+  }
+
+  // Старт записи (Видео с холста + Микрофон + Голос друга + Бит)
+  recBtn.onclick = () => {
+    recordedChunks = [];
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    mixDest = audioCtx.createMediaStreamDestination();
+
+    // 1. Добавляем твой микрофон
+    if (localTracks.audioTrack) {
+      const localStream = new MediaStream([localTracks.audioTrack.getMediaStreamTrack()]);
+      const localSrc = audioCtx.createMediaStreamSource(localStream);
+      localSrc.connect(mixDest);
+    }
+
+    // 2. Добавляем голоса всех удалённых участников
+    Object.values(remoteUsers).forEach(user => {
+      if (user.audioTrack) {
+        const remStream = new MediaStream([user.audioTrack.getMediaStreamTrack()]);
+        const remSrc = audioCtx.createMediaStreamSource(remStream);
+        remSrc.connect(mixDest);
+      }
+    });
+
+    // 3. Добавляем бит, если он загружен
+    if (beatAudio.src) {
+      try {
+        const beatSrc = audioCtx.createMediaElementSource(beatAudio);
+        beatSrc.connect(mixDest);
+        beatSrc.connect(audioCtx.destination); // Чтобы ты сам продолжал его слышать
+      } catch (e) {
+        console.log("Бит уже подключён к аудиоконтексту");
+      }
+    }
+
+    isRecording = true;
+    drawMixFrame();
+
+    // Собираем общий поток: картинка с холста + микс звука
+    const canvasStream = canvas.captureStream(30);
+    const combinedStream = new MediaStream([
+      ...canvasStream.getVideoTracks(),
+      ...mixDest.stream.getAudioTracks()
+    ]);
+
+    const options = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+      ? { mimeType: "video/webm;codecs=vp9" }
+      : { mimeType: "video/webm" };
+
+    mediaRecorder = new MediaRecorder(combinedStream, options);
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data.size > 0) recordedChunks.push(e.data);
+    };
+    mediaRecorder.onstop = downloadVideo;
+    mediaRecorder.start();
+
+    recBtn.disabled = true;
+    stopRecBtn.disabled = false;
+    statusEl.innerText = "🔴 Идёт запись баттла...";
+  };
+
+  // Остановка записи
+  stopRecBtn.onclick = () => {
+    isRecording = false;
+    cancelAnimationFrame(animationId);
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      mediaRecorder.stop();
+    }
+    recBtn.disabled = false;
+    stopRecBtn.disabled = true;
+    statusEl.innerText = "Сохраняю видео...";
+  };
+
+  // Скачивание готового файла на телефон
+  function downloadVideo() {
+    const blob = new Blob(recordedChunks, { type: "video/webm" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `freestyle-battle-${Date.now()}.webm`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      statusEl.innerText = "Готово! Видео скачано в Загрузки.";
+    }, 100);
+  }
+</script>
+</body>
+</html>
